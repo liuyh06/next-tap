@@ -16,9 +16,9 @@ public final class PredictWidget extends AppWidgetProvider {
         PendingResult pending = goAsync();
         UsageEngine.WORK.execute(() -> {
             try {
-                render(context, UsageEngine.refresh(context));
+                render(context, UsageEngine.refresh(context), "widget");
             } catch (Exception error) {
-                render(context, null);
+                render(context, null, "error");
             } finally {
                 pending.finish();
             }
@@ -26,7 +26,8 @@ public final class PredictWidget extends AppWidgetProvider {
     }
 
     @Override public void onDisabled(Context context) {
-        LiveStats.published(context, null);
+        Context app = context.getApplicationContext();
+        UsageEngine.WORK.execute(() -> LiveStats.published(app, null, "disabled"));
     }
 
     private static Bitmap icon(Context context, Drawable drawable) {
@@ -38,7 +39,7 @@ public final class PredictWidget extends AppWidgetProvider {
         return image;
     }
 
-    static void render(Context context, UsageEngine.Snapshot snapshot) {
+    static void render(Context context, UsageEngine.Snapshot snapshot, String source) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         int[] ids = manager.getAppWidgetIds(new ComponentName(context, PredictWidget.class));
         if (ids.length == 0) return;
@@ -69,6 +70,6 @@ public final class PredictWidget extends AppWidgetProvider {
             }
         }
         manager.updateAppWidget(ids, view);
-        LiveStats.published(context, snapshot);
+        LiveStats.published(context, snapshot, source);
     }
 }

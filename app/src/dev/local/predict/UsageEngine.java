@@ -6,14 +6,14 @@ import android.app.usage.UsageStatsManager;
 import android.content.*;
 import android.content.pm.*;
 import android.os.Process;
-import org.json.*;
+import android.database.sqlite.*;
 import java.util.*;
 import java.util.concurrent.*;
 
 final class UsageEngine {
     static final ExecutorService WORK = Executors.newSingleThreadExecutor();
-    private static final long DAY = 86_400_000L;
-    private static final int CAPACITY = 2200;
+    private static final long TRAINING_WINDOW = 14 * HistoryStore.DAY;
+    private static final int TRAINING_LIMIT = 2200;
 
     static boolean allowed(Context context) {
         AppOpsManager ops = context.getSystemService(AppOpsManager.class);
@@ -25,16 +25,23 @@ final class UsageEngine {
         final List<ResolveInfo> suggestions;
         final Predictor.Result result;
         final int events;
-        Snapshot(List<ResolveInfo> suggestions, Predictor.Result result, int events) {
+        Feedback.Summary feedback = new Feedback.Summary();
+        final long archived;
+        Snapshot(List<ResolveInfo> suggestions, Predictor.Result result, int events, long archived) {
             this.suggestions = suggestions;
             this.result = result;
             this.events = events;
+            this.archived = archived;
         }
     }
 
-    static synchronized Snapshot refresh(Context context) throws JSONException {
+    static Snapshot refresh(Context context) {
+        return refresh(context, false);
+    }
+
+    static synchronized Snapshot refresh(Context context, boolean quick) {
         if (!allowed(context)) return new Snapshot(Collections.emptyList(),
-                Predictor.predict(Collections.emptyList(), 0, 0), 0);
+                Predictor.predict(Collections.emptyList(), Collections.emptyList(), 0, false), 0, 0);
         PackageManager pm = context.getPackageManager();
         Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         Map<String, ResolveInfo> launchable = new HashMap<>();
@@ -46,55 +53,60 @@ final class UsageEngine {
             if (!name.equals(context.getPackageName()) && !homes.contains(name)) launchable.putIfAbsent(name, item);
         }
 
-        SharedPreferences storage = LiveStats.storage(context);
-        LiveStats stats = new LiveStats(storage);
         long now = System.currentTimeMillis();
-        long oldest = now - 14*DAY;
-        JSONArray history = new JSONArray(storage.getString("history", "[]"));
-        ArrayDeque<JSONArray> retained = new ArrayDeque<>();
-        for (int i = 0; i < history.length(); i++) {
-            JSONArray event = history.getJSONArray(i);
-            if (event.getLong(1) >= oldest && event.getLong(1) <= now && launchable.containsKey(event.getString(0))) {
-                retained.addLast(event);
-            }
-        }
-        long cursor = storage.getLong("cursor", now - 3*DAY);
-        if (cursor > now) cursor = now - 3*DAY;
-        UsageStatsManager usage = context.getSystemService(UsageStatsManager.class);
-        UsageEvents batch = usage.queryEvents(Math.max(oldest, cursor), now);
-        if (batch != null) {
-            String previous = retained.isEmpty() ? "" : retained.peekLast().getString(0);
-            UsageEvents.Event event = new UsageEvents.Event();
-            while (batch.hasNextEvent()) {
-                batch.getNextEvent(event);
-                String name = event.getPackageName();
-                if (event.getEventType() != UsageEvents.Event.ACTIVITY_RESUMED ||
-                        !launchable.containsKey(name)) continue;
-                stats.record(name, event.getTimeStamp(), name.equals(previous));
-                if (name.equals(previous)) continue;
-                retained.addLast(new JSONArray().put(name).put(event.getTimeStamp()));
-                previous = name;
-                if (retained.size() > CAPACITY) retained.removeFirst();
-            }
-            SharedPreferences.Editor editor = storage.edit();
-            stats.save(editor, now);
-            editor.putString("history", new JSONArray(retained).toString()).putLong("cursor", now).apply();
-        }
         List<String> packages = new ArrayList<>();
-        Map<String,Integer> ids = new HashMap<>();
-        List<Predictor.Event> examples = new ArrayList<>();
-        for (JSONArray event : retained) {
-            String name = event.getString(0);
-            if (!ids.containsKey(name)) {
-                ids.put(name, packages.size());
-                packages.add(name);
-            }
-            examples.add(new Predictor.Event(ids.get(name), event.getLong(1)));
+        List<Predictor.Event> examples;
+        long archived;
+        Feedback.Summary feedback;
+        try (HistoryStore store = new HistoryStore(context)) {
+            SQLiteDatabase db = store.open();
+            collect(context, db, launchable.keySet(), now);
+            archived = HistoryStore.count(db);
+            feedback = Feedback.summary(db, now);
+            examples = HistoryStore.samples(db, now - TRAINING_WINDOW, now, TRAINING_LIMIT,
+                    launchable.keySet(), packages);
         }
-        Predictor.Result model = Predictor.predict(examples, packages.size(), now);
+        Predictor.Result model = Predictor.predict(examples, packages, now, quick);
         List<ResolveInfo> suggestions = new ArrayList<>();
         for (int index : model.apps) suggestions.add(launchable.get(packages.get(index)));
-        return new Snapshot(suggestions, model, examples.size());
+        Snapshot snapshot = new Snapshot(suggestions, model, examples.size(), archived);
+        snapshot.feedback = feedback;
+        return snapshot;
+    }
+
+    private static void collect(Context context, SQLiteDatabase db, Set<String> launchable, long now) {
+        long start = HistoryStore.start(db, now);
+        UsageEvents batch = context.getSystemService(UsageStatsManager.class).queryEvents(start, now);
+        SharedPreferences storage = LiveStats.storage(context);
+        LiveStats stats = new LiveStats(storage);
+        db.beginTransaction();
+        try {
+            HistoryStore.prune(db, now);
+            if (batch != null) {
+                String previous = HistoryStore.previous(db, start);
+                UsageEvents.Event event = new UsageEvents.Event();
+                try (SQLiteStatement insert = HistoryStore.writer(db)) {
+                    while (batch.hasNextEvent()) {
+                        batch.getNextEvent(event);
+                        String name = event.getPackageName();
+                        if (event.getEventType() != UsageEvents.Event.ACTIVITY_RESUMED ||
+                                !launchable.contains(name)) continue;
+                        HistoryStore.add(insert, name, event.getTimeStamp());
+                        stats.record(db, name, event.getTimeStamp(), name.equals(previous));
+                        previous = name;
+                    }
+                }
+                db.execSQL("UPDATE collection SET cursor_ms=? WHERE id=1", new Object[]{now});
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        if (batch != null) {
+            SharedPreferences.Editor editor = storage.edit();
+            stats.save(editor, now);
+            editor.apply();
+        }
     }
 
     static Intent launch(ResolveInfo item) {

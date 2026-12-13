@@ -3,7 +3,7 @@ package dev.local.predict;
 import android.content.*;
 import java.time.*;
 import java.util.*;
-import org.json.*;
+import android.database.sqlite.SQLiteDatabase;
 
 final class LiveStats {
     static final class Counts {
@@ -47,17 +47,25 @@ final class LiveStats {
         return context.getSharedPreferences("local_usage", Context.MODE_PRIVATE);
     }
 
-    static void published(Context context, UsageEngine.Snapshot snapshot) {
+    static void published(Context context, UsageEngine.Snapshot snapshot, String source) {
         List<String> names = new ArrayList<>();
         if (snapshot != null) {
             for (var app : snapshot.suggestions) names.add(app.activityInfo.packageName);
         }
-        storage(context).edit().putString("displayed", String.join(",", names))
-                .putLong("displayedAt", names.isEmpty() ? Long.MAX_VALUE : System.currentTimeMillis()).apply();
+        long shown = System.currentTimeMillis();
+        String apps = String.join(",", names);
+        try (HistoryStore store = new HistoryStore(context)) {
+            Feedback.publish(store.open(), shown, apps,
+                    snapshot != null && snapshot.result.neural ? "neural" : "baseline",
+                    source, snapshot == null ? 0 : snapshot.events);
+        } catch (RuntimeException error) {
+            android.util.Log.w("NextTap", "Widget history unavailable", error);
+        }
+        storage(context).edit().putString("displayed", apps)
+                .putLong("displayedAt", names.isEmpty() ? Long.MAX_VALUE : shown).apply();
     }
 
-    void record(String name, long time, boolean sameApp) {
-        if (time < since) return;
+    void record(SQLiteDatabase db, String name, long time, boolean sameApp) {
         LocalDate date = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate();
         int index = 6 + (int)(date.toEpochDay() - today.toEpochDay());
         if (index < 0 || index >= days.length) return;
@@ -66,9 +74,11 @@ final class LiveStats {
             if (entry.getValue().equals(name)) tap = entry.getKey();
         }
         if (sameApp && tap == null) return;
+        int recorded = Feedback.record(db, name, time, tap != null);
+        if (recorded < 0 && time < since) return;
         Counts day = days[index];
         day.total++;
-        int rank = displayed.indexOf(name);
+        int rank = recorded < 0 ? displayed.indexOf(name) : recorded - 1;
         if (rank == 0) day.first++;
         if (rank >= 0) day.four++;
         if (tap != null) {

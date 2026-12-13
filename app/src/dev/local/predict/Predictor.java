@@ -26,8 +26,17 @@ final class Predictor {
     private static final int HIDDEN = 16;
     private static final int CLOCK = 9;
 
-    static Result predict(List<Event> events, int classes, long now) {
+    // Only used on the serial usage worker. A changed class mapping always invalidates the cache.
+    private static List<String> trainedApps;
+    private static Network trainedNetwork;
+    private static long trainedAt;
+
+    static Result predict(List<Event> events, List<String> packages, long now, boolean quick) {
+        int classes = packages.size();
         if (classes == 0 || events.isEmpty()) return new Result(new int[0], 0, 0, 0, false);
+        if (quick && now >= trainedAt && now - trainedAt < 900_000L && packages.equals(trainedApps)) {
+            return score(events, classes, now, trainedNetwork, 0, 0, 0);
+        }
         int split = events.size() * 4 / 5;
         int baselineHits = 0, neuralHits = 0, trials = 0;
         boolean useNeural = false;
@@ -48,17 +57,28 @@ final class Predictor {
             }
             useNeural = neuralHits > baselineHits;
         }
-        Baseline baseline = new Baseline(classes);
-        for (Event event : events) baseline.accept(event);
-        float[] scores;
+        Network network = null;
         if (useNeural) {
-            Network model = new Network(classes);
-            model.train(events, events.size());
-            scores = model.score(features(events, events.size(), now, classes));
+            network = new Network(classes);
+            network.train(events, events.size());
+        }
+        trainedApps = new ArrayList<>(packages);
+        trainedAt = now;
+        trainedNetwork = network;
+        return score(events, classes, now, network, baselineHits, neuralHits, trials);
+    }
+
+    private static Result score(List<Event> events, int classes, long now, Network network,
+                                int baselineHits, int neuralHits, int trials) {
+        float[] scores;
+        if (network != null) {
+            scores = network.score(features(events, events.size(), now, classes));
         } else {
+            Baseline baseline = new Baseline(classes);
+            for (Event event : events) baseline.accept(event);
             scores = baseline.score(now);
         }
-        return new Result(top(scores, Math.min(4, classes)), baselineHits, neuralHits, trials, useNeural);
+        return new Result(top(scores, Math.min(4, classes)), baselineHits, neuralHits, trials, network != null);
     }
 
     private static boolean contains(int[] list, int app) {

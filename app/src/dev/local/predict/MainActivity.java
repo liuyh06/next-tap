@@ -1,6 +1,10 @@
 package dev.local.predict;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.net.Uri;
+import java.io.*;
+import java.time.LocalDate;
 import android.appwidget.AppWidgetManager;
 import android.content.*;
 import android.graphics.*;
@@ -18,6 +22,8 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 public final class MainActivity extends Activity {
     private static final int WHITE = 0xfff6f5f7, MUTED = 0xffb5b5bd, PANEL = 0xff262629;
     private static final int ORANGE = 0xffff9047, PURPLE = 0xffb293ff, TEAL = 0xff54dcc5;
+    private static final int EXPORT = 10, IMPORT = 11;
+    private boolean transferring;
     private LinearLayout column;
     private ScrollView scroll;
     private int revision;
@@ -52,12 +58,14 @@ public final class MainActivity extends Activity {
 
     private void refresh() {
         int version = ++revision;
+        if (transferring) return;
         if (!UsageEngine.allowed(this)) {
             current = null;
             header();
             LinearLayout box = card();
             label(box, "开启使用情况访问后，Next Tap会在本机分析应用切换记录。", 16, WHITE);
             action(box, "开启使用情况访问", () -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+            archiveCard();
             return;
         }
         if (current == null) {
@@ -67,7 +75,7 @@ public final class MainActivity extends Activity {
         UsageEngine.WORK.execute(() -> {
             try {
                 UsageEngine.Snapshot snapshot = UsageEngine.refresh(this);
-                PredictWidget.render(this, snapshot);
+                PredictWidget.render(this, snapshot, "app");
                 runOnUiThread(() -> {
                     if (version != revision || isDestroyed()) return;
                     current = snapshot;
@@ -188,6 +196,22 @@ public final class MainActivity extends Activity {
             metric(models, "使用习惯", result.baselineHits, result.trials, ORANGE);
             metric(models, "神经网络", result.neuralHits, result.trials, TEAL);
         }
+        LinearLayout freshness = card();
+        label(freshness, "推荐时效 · 近 7 天", 17, WHITE);
+        label(freshness, "按组件更新后经过的时间统计前四命中率，含非组件打开。", 13, MUTED)
+                .setPadding(0, dp(6), 0, dp(6));
+        String[] titles = {"不足 5 分钟", "5 至不足 15 分钟", "15 分钟及以上", "使用习惯", "神经网络"};
+        for (int i = 0; i < titles.length; i++) {
+            LinearLayout line = row(freshness);
+            line.setPadding(0, dp(i == 3 ? 14 : 6), 0, dp(4));
+            expand(label(line, titles[i], 14, WHITE));
+            int n = current.feedback.total[i], hits = current.feedback.hits[i];
+            label(line, n == 0 ? "暂无样本" : String.format(Locale.CHINA, "%d / %d   %.1f%%",
+                    hits, n, hits * 100.0 / n), 14, n == 0 ? MUTED : TEAL);
+        }
+        label(freshness, "从 1.5 开始记录。两个模型分别统计实际展示期间的表现。", 12, MUTED)
+                .setPadding(0, dp(8), 0, 0);
+        archiveCard();
         LinearLayout footer = card();
         label(footer, "实测按打开应用时的桌面推荐统计。组件打开占比为通过组件打开的次数占全部记录的比例。", 13, MUTED);
         AppWidgetManager widgets = AppWidgetManager.getInstance(this);
@@ -196,6 +220,85 @@ public final class MainActivity extends Activity {
                     new ComponentName(this, PredictWidget.class), null, null));
         }
         scroll.post(() -> scroll.scrollTo(0, offset));
+    }
+
+    private void archiveCard() {
+        LinearLayout archive = card();
+        label(archive, "使用历史", 17, WHITE);
+        if (current != null) {
+            label(archive, "已保存 " + current.archived + " 条前台记录，当前训练使用 "
+                    + current.events + " 次应用切换。", 14, WHITE).setPadding(0, dp(8), 0, 0);
+        }
+        label(archive, "本机保留 365 天。训练取近 14 天内最多 2200 次切换，连续使用同一应用只算一次。",
+                13, MUTED).setPadding(0, dp(6), 0, 0);
+        LinearLayout actions = row(archive);
+        action(actions, "导出历史", () -> chooseDocument(EXPORT));
+        action(actions, "导入历史", () -> chooseDocument(IMPORT));
+    }
+
+    private void chooseDocument(int request) {
+        boolean exporting = request == EXPORT;
+        new AlertDialog.Builder(this)
+                .setTitle(exporting ? "导出使用历史" : "合并使用历史")
+                .setMessage(exporting
+                        ? "JSON 文件含应用包名和使用时间，未加密。请选择可信的保存位置。"
+                        : "仅导入 Next Tap 备份中近 365 天的记录，自动跳过重复项。不会覆盖现有记录或桌面实测统计。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("选择文件", (dialog, which) -> {
+                    Intent intent = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE).setType(exporting ? "application/json" : "*/*");
+                    if (exporting) intent.putExtra(Intent.EXTRA_TITLE, "next-tap-" + LocalDate.now() + ".json");
+                    try {
+                        startActivityForResult(intent, request);
+                    } catch (ActivityNotFoundException e) {
+                        Toast.makeText(this, "系统文件选择器不可用", Toast.LENGTH_LONG).show();
+                    }
+                }).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if ((request != EXPORT && request != IMPORT) || result != RESULT_OK ||
+                data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+            Toast.makeText(this, "请选择系统文件选择器中的文档", Toast.LENGTH_LONG).show();
+            return;
+        }
+        transferring = true;
+        ++revision;
+        header();
+        label(card(), request == EXPORT ? "正在导出使用历史…" : "正在合并使用历史…", 15, MUTED);
+        UsageEngine.WORK.execute(() -> {
+            String message = transfer(request, uri);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                transferring = false;
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                current = null;
+                refresh();
+            });
+        });
+    }
+
+    private String transfer(int request, Uri uri) {
+        try (HistoryStore store = new HistoryStore(this)) {
+            var db = store.open();
+            long now = System.currentTimeMillis();
+            if (request == EXPORT) {
+                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) throw new IOException();
+                    return "已导出 " + HistoryBackup.write(db, out, now) + " 条记录";
+                }
+            }
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException();
+                return "导入完成，新增 " + HistoryBackup.merge(db, in, now) + " 条记录";
+            }
+        } catch (IOException | RuntimeException error) {
+            return request == EXPORT ? "导出失败，请检查保存位置和可用空间"
+                    : "导入失败，请检查备份格式、设备时间和可用空间";
+        }
     }
 
     private void metric(LinearLayout parent, String title, int hits, int total, int color) {

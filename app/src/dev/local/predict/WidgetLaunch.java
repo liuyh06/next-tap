@@ -15,6 +15,7 @@ public final class WidgetLaunch extends Activity {
             try {
                 startActivity(target);
                 LiveStats.storage(this).edit().putString("tap:"+time, name).apply();
+                RefreshJob.afterTap(this);
             } catch (RuntimeException failure) {
                 Toast.makeText(this, "应用暂时无法打开，请刷新推荐", Toast.LENGTH_SHORT).show();
             }
