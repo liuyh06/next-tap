@@ -33,7 +33,7 @@ public final class RefreshJob extends JobService {
         int id = parameters.getJobId();
         FutureTask<Void> task = new FutureTask<Void>(() -> {
             try {
-                UsageEngine.Snapshot snapshot = UsageEngine.refresh(this, id == AFTER_TAP);
+                UsageEngine.Snapshot snapshot = UsageEngine.refresh(this, id == AFTER_TAP, false);
                 if (!Thread.currentThread().isInterrupted())
                     PredictWidget.render(this, snapshot, id == AFTER_TAP ? "tap" : "periodic");
             } catch (RuntimeException error) {

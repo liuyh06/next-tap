@@ -37,10 +37,10 @@ final class UsageEngine {
     }
 
     static Snapshot refresh(Context context) {
-        return refresh(context, false);
+        return refresh(context, false, false);
     }
 
-    static synchronized Snapshot refresh(Context context, boolean quick) {
+    static synchronized Snapshot refresh(Context context, boolean quick, boolean dashboard) {
         if (!allowed(context)) return new Snapshot(Collections.emptyList(),
                 Predictor.predict(Collections.emptyList(), Collections.emptyList(), 0, false), 0, 0);
         PackageManager pm = context.getPackageManager();
@@ -65,7 +65,7 @@ final class UsageEngine {
             collect(context, db, launchable.keySet(), now);
             archived = HistoryStore.count(db);
             feedback = Feedback.summary(db, now);
-            replay = quick ? new Replay() : Replay.evaluate(db, now, launchable.keySet());
+            replay = dashboard ? Replay.evaluate(db, now, launchable.keySet()) : new Replay();
             examples = HistoryStore.samples(db, now - TRAINING_WINDOW, now, TRAINING_LIMIT,
                     launchable.keySet(), packages);
         }

@@ -74,7 +74,7 @@ public final class MainActivity extends Activity {
         }
         UsageEngine.WORK.execute(() -> {
             try {
-                UsageEngine.Snapshot snapshot = UsageEngine.refresh(this);
+                UsageEngine.Snapshot snapshot = UsageEngine.refresh(this, false, true);
                 PredictWidget.render(this, snapshot, "app");
                 runOnUiThread(() -> {
                     if (version != revision || isDestroyed()) return;
