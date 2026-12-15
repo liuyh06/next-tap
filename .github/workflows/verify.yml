@@ -1,0 +1,44 @@
+name: Verify Next Tap
+on:
+  push:
+    branches: ['verify-next-tap-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build unsigned APK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p .android-tools build/{classes,dex,gen}
+          ln -s "$ANDROID_HOME/platforms/android-35/android.jar" .android-tools/android.jar
+          ln -s "$bt/lib/d8.jar" .android-tools/r8.jar
+          "$bt/aapt2" compile --dir app/res -o build/res.zip
+          "$bt/aapt2" link -I .android-tools/android.jar --manifest app/AndroidManifest.xml --java build/gen -o build/resources.apk build/res.zip
+          javac --release 11 -cp .android-tools/android.jar -d build/classes build/gen/dev/local/predict/R.java app/src/dev/local/predict/*.java
+          "$bt/d8" --min-api 29 --lib .android-tools/android.jar --output build/dex build/classes/dev/local/predict/*.class
+          python3 tools/pack.py build/resources.apk build/dex/classes.dex build/unsigned.apk
+          "$bt/aapt2" dump badging build/unsigned.apk | head -1
+          sha256sum build/unsigned.apk
+          echo "ANDROID_BUILD_JAVA=$JAVA_HOME/bin" >> "$GITHUB_ENV"
+      - name: Enable emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          script: sh tests/run-android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: next-tap-unsigned
+          path: build/unsigned.apk
+          if-no-files-found: error

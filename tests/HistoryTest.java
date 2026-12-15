@@ -37,6 +37,28 @@ public final class HistoryTest {
         check(Predictor.predict(training, appsById, NOW+900000, true).trials == 20, "Expired model");
         check(Predictor.predict(training, Arrays.asList("b","a","c","d","e"), NOW+900001, true).trials == 20,
                 "Changed class mapping");
+        try (SQLiteDatabase db = SQLiteDatabase.create(null)) {
+            HistoryStore.initialize(db, "[]", 0);
+            Set<String> available = new HashSet<>(Arrays.asList("a","b","c","d","e"));
+            Feedback.publish(db, NOW-100, "a,b,c,d", "baseline", "app", 10);
+            for (int i=0; i<4; i++) Feedback.record(db,"e",NOW-99+i,false);
+            Feedback.publish(db, NOW-80, "a,b,c,d", "baseline", "app", 10);
+            Feedback.record(db,"e",NOW-79,false);
+            Feedback.record(db,"d",NOW-78,false);
+            Feedback.record(db,"d",NOW-77,true);
+            Feedback.publish(db, NOW-70, "a,b,c,e", "baseline", "app", 10);
+            Feedback.record(db,"e",NOW-69,false);
+            Replay replay = Replay.evaluate(db,NOW,available);
+            check(replay.total==7 && replay.hits==2 && replay.changed==2 &&
+                    replay.gained==1 && replay.lost==1 && replay.misses==5 &&
+                    "e".equals(replay.mostMissed), "Frozen candidate, exclusion and paired hits");
+            check(Replay.evaluate(db,NOW,Collections.emptySet()).changed==0, "Unavailable candidate");
+            for (int i=0; i<50; i++) Feedback.record(db,"a",NOW-68+i,false);
+            Feedback.publish(db,NOW-10,"a,b,c,d","baseline","app",10);
+            Feedback.record(db,"e",NOW-9,false);
+            check(Replay.evaluate(db,NOW,available).changed==2, "Old misses age out");
+            check(Replay.evaluate(db,NOW+8*HistoryStore.DAY,available).total==0, "Replay window");
+        }
         try (SQLiteDatabase upgrade = SQLiteDatabase.create(null)) {
             upgrade.execSQL("CREATE TABLE events(id INTEGER PRIMARY KEY,time_ms INTEGER,package_name TEXT)");
             upgrade.execSQL("INSERT INTO events VALUES(1,123,'old.app')");

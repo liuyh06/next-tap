@@ -19,7 +19,7 @@ final class Feedback {
     static void publish(SQLiteDatabase db, long shown, String apps, String model, String source, int samples) {
         db.beginTransaction();
         try (SQLiteStatement insert = db.compileStatement(
-                "INSERT INTO predictions(shown,model,version,apps) VALUES(?,?,5,?)")) {
+                "INSERT INTO predictions(shown,model,version,apps) VALUES(?,?,6,?)")) {
             insert.bindLong(1, shown);
             insert.bindString(2, model);
             insert.bindString(3, apps);

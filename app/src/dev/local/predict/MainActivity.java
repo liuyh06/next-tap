@@ -196,6 +196,28 @@ public final class MainActivity extends Activity {
             metric(models, "使用习惯", result.baselineHits, result.trials, ORANGE);
             metric(models, "神经网络", result.neuralHits, result.trials, TEAL);
         }
+        Replay replay = current.replay;
+        LinearLayout experiment = card();
+        label(experiment, "第四位替换回测 · 近 7 天", 17, WHITE);
+        label(experiment, "只看非组件打开。每次更新前，取近 50 次中漏掉至少 3 次、且不在本次推荐里的应用，选漏掉最多的替换第四位。仅模拟，不改变桌面。", 13, MUTED)
+                .setPadding(0, dp(6), 0, dp(10));
+        if (replay.mostMissed != null) {
+            String name = replay.mostMissed;
+            try {
+                name = getPackageManager().getApplicationInfo(name, 0).loadLabel(getPackageManager()).toString();
+            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+            label(experiment, "最常漏掉 · " + name + "（" + replay.misses + " 次）", 14, WHITE);
+        }
+        if (replay.changed == 0) {
+            label(experiment, "已记录 " + replay.total + " 次，暂时没有符合替换条件的样本。", 14, MUTED);
+        } else {
+            LinearLayout comparison = row(experiment);
+            int delta = replay.gained - replay.lost;
+            metric(comparison, "原前四命中", replay.hits, replay.total, ORANGE);
+            metric(comparison, "模拟前四命中", replay.hits + delta, replay.total, TEAL);
+            label(experiment, String.format(Locale.CHINA, "%d 次打开中有 %d 次涉及替换，新增命中 %d 次，损失 %d 次，净变化 %+d 次。",
+                    replay.total, replay.changed, replay.gained, replay.lost, delta), 14, WHITE);
+        }
         LinearLayout freshness = card();
         label(freshness, "推荐时效 · 近 7 天", 17, WHITE);
         label(freshness, "按组件更新后经过的时间统计前四命中率，含非组件打开。", 13, MUTED)

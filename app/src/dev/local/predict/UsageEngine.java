@@ -26,6 +26,7 @@ final class UsageEngine {
         final Predictor.Result result;
         final int events;
         Feedback.Summary feedback = new Feedback.Summary();
+        Replay replay = new Replay();
         final long archived;
         Snapshot(List<ResolveInfo> suggestions, Predictor.Result result, int events, long archived) {
             this.suggestions = suggestions;
@@ -58,11 +59,13 @@ final class UsageEngine {
         List<Predictor.Event> examples;
         long archived;
         Feedback.Summary feedback;
+        Replay replay;
         try (HistoryStore store = new HistoryStore(context)) {
             SQLiteDatabase db = store.open();
             collect(context, db, launchable.keySet(), now);
             archived = HistoryStore.count(db);
             feedback = Feedback.summary(db, now);
+            replay = quick ? new Replay() : Replay.evaluate(db, now, launchable.keySet());
             examples = HistoryStore.samples(db, now - TRAINING_WINDOW, now, TRAINING_LIMIT,
                     launchable.keySet(), packages);
         }
@@ -71,6 +74,7 @@ final class UsageEngine {
         for (int index : model.apps) suggestions.add(launchable.get(packages.get(index)));
         Snapshot snapshot = new Snapshot(suggestions, model, examples.size(), archived);
         snapshot.feedback = feedback;
+        snapshot.replay = replay;
         return snapshot;
     }
 
