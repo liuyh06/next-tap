@@ -78,7 +78,7 @@ final class Predictor {
             for (Event event : events) baseline.accept(event);
             scores = baseline.score(now);
         }
-        return new Result(top(scores, Math.min(4, classes)), baselineHits, neuralHits, trials, network != null);
+        return new Result(top(scores, Math.min(10, classes)), baselineHits, neuralHits, trials, network != null);
     }
 
     private static boolean contains(int[] list, int app) {

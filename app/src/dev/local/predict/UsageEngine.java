@@ -27,6 +27,13 @@ final class UsageEngine {
         final int events;
         Feedback.Summary feedback = new Feedback.Summary();
         Replay replay = new Replay();
+        Comparison comparison = new Comparison();
+        List<ResolveInfo> candidates;
+        String payload;
+        String[] alternatives;
+        long latency;
+        int mode;
+        long revision;
         final long archived;
         Snapshot(List<ResolveInfo> suggestions, Predictor.Result result, int events, long archived) {
             this.suggestions = suggestions;
@@ -60,19 +67,35 @@ final class UsageEngine {
         long archived;
         Feedback.Summary feedback;
         Replay replay;
+        Comparison comparison;
         try (HistoryStore store = new HistoryStore(context)) {
             SQLiteDatabase db = store.open();
             collect(context, db, launchable.keySet(), now);
             archived = HistoryStore.count(db);
             feedback = Feedback.summary(db, now);
+            comparison = dashboard ? Comparison.read(db, now) : new Comparison();
             replay = dashboard ? Replay.evaluate(db, now, launchable.keySet()) : new Replay();
             examples = HistoryStore.samples(db, now - TRAINING_WINDOW, now, TRAINING_LIMIT,
                     launchable.keySet(), packages);
         }
         Predictor.Result model = Predictor.predict(examples, packages, now, quick);
         List<ResolveInfo> suggestions = new ArrayList<>();
-        for (int index : model.apps) suggestions.add(launchable.get(packages.get(index)));
+        List<ResolveInfo> candidates = new ArrayList<>();
+        for (int index : model.apps) candidates.add(launchable.get(packages.get(index)));
+        suggestions.addAll(candidates.subList(0, Math.min(4, candidates.size())));
         Snapshot snapshot = new Snapshot(suggestions, model, examples.size(), archived);
+        snapshot.comparison = comparison;
+        snapshot.candidates = candidates;
+        SharedPreferences prefs = DecisionSettings.prefs(context);
+        snapshot.revision = prefs.getLong("revision", 0);
+        if (prefs.getInt("mode", 0) != 0 && candidates.size() >= 2) {
+            int[] categories = new int[candidates.size()];
+            for (int i=0; i<categories.length; i++)
+                categories[i] = candidates.get(i).activityInfo.applicationInfo.category;
+            try {
+                snapshot.payload = Decision.request(examples, model.apps, categories, now);
+            } catch (org.json.JSONException ignored) { }
+        }
         snapshot.feedback = feedback;
         snapshot.replay = replay;
         return snapshot;

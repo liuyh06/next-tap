@@ -12,6 +12,14 @@ class Sign {
         try (InputStream input = new FileInputStream(args[0])) { store.load(input,password); }
         PrivateKey key = (PrivateKey) store.getKey("local-debug",password);
         X509Certificate cert = (X509Certificate) store.getCertificate("local-debug");
+        if (args.length == 2) {
+            var result = new ApkVerifier.Builder(new File(args[1])).build().verify();
+            if (!result.isVerified() || result.getSignerCertificates().size() != 1
+                    || !cert.equals(result.getSignerCertificates().get(0)))
+                throw new IllegalStateException("Signature mismatch");
+            System.out.println("Verified local-debug");
+            return;
+        }
         var signer = new ApkSigner.SignerConfig.Builder("local-debug",key,List.of(cert)).build();
         new ApkSigner.Builder(List.of(signer)).setInputApk(new File(args[1]))
                 .setOutputApk(new File(args[2])).setMinSdkVersion(29)

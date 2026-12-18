@@ -7,6 +7,7 @@ import java.util.*;
 
 final class Feedback {
     static void create(SQLiteDatabase db) {
+        Comparison.create(db);
         db.execSQL("CREATE TABLE predictions(id INTEGER PRIMARY KEY, shown INTEGER NOT NULL, " +
                 "model TEXT NOT NULL, version INTEGER NOT NULL, apps TEXT NOT NULL)");
         db.execSQL("CREATE INDEX by_shown ON predictions(shown,id)");
@@ -17,15 +18,22 @@ final class Feedback {
 
     // An empty publication closes the previous recommendation interval.
     static void publish(SQLiteDatabase db, long shown, String apps, String model, String source, int samples) {
+        publish(db, shown, apps, model, source, samples, null, 0);
+    }
+
+    static void publish(SQLiteDatabase db, long shown, String apps, String model, String source,
+                        int samples, String[] alternatives, long ms) {
         db.beginTransaction();
         try (SQLiteStatement insert = db.compileStatement(
-                "INSERT INTO predictions(shown,model,version,apps) VALUES(?,?,6,?)")) {
+                "INSERT INTO predictions(shown,model,version,apps) VALUES(?,?,8,?)")) {
             insert.bindLong(1, shown);
             insert.bindString(2, model);
             insert.bindString(3, apps);
             long id = insert.executeInsert();
             db.execSQL("INSERT INTO context VALUES(?,?,?,?)",
                     new Object[]{id, source, samples, HistoryStore.previous(db, shown)});
+            if (alternatives != null) db.execSQL("INSERT INTO comparisons VALUES(?,?,?,?,?)",
+                    new Object[]{id, alternatives[0], alternatives[1], alternatives[2], ms});
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -34,6 +42,7 @@ final class Feedback {
 
     static void prune(SQLiteDatabase db, long cutoff) {
         db.delete("feedback", "time_ms < ?", new String[]{Long.toString(cutoff)});
+        db.delete("comparisons", "prediction IN (SELECT id FROM predictions WHERE shown < ?)", new String[]{Long.toString(cutoff)});
         db.delete("context", "prediction IN (SELECT id FROM predictions WHERE shown < ?)", new String[]{Long.toString(cutoff)});
         db.delete("predictions", "shown < ?", new String[]{Long.toString(cutoff)});
     }
@@ -68,7 +77,8 @@ final class Feedback {
                 long age = rows.getLong(0);
                 boolean hit = rows.getLong(1) > 0;
                 result.count(age < 300000 ? 0 : age < 900000 ? 1 : 2, hit);
-                result.count("neural".equals(rows.getString(2)) ? 4 : 3, hit);
+                if ("neural".equals(rows.getString(2))) result.count(4, hit);
+                if ("baseline".equals(rows.getString(2))) result.count(3, hit);
             }
         }
         return result;

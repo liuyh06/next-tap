@@ -56,8 +56,11 @@ final class LiveStats {
         String apps = String.join(",", names);
         try (HistoryStore store = new HistoryStore(context)) {
             Feedback.publish(store.open(), shown, apps,
+                    snapshot != null && snapshot.mode == 3 ? "cloud" :
+                    snapshot != null && snapshot.mode == 2 ? "mixed" :
                     snapshot != null && snapshot.result.neural ? "neural" : "baseline",
-                    source, snapshot == null ? 0 : snapshot.events);
+                    source, snapshot == null ? 0 : snapshot.events,
+                    snapshot == null ? null : snapshot.alternatives, snapshot == null ? 0 : snapshot.latency);
         } catch (RuntimeException error) {
             android.util.Log.w("NextTap", "Widget history unavailable", error);
         }

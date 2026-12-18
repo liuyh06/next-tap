@@ -15,7 +15,7 @@ final class HistoryStore extends SQLiteOpenHelper {
     private final SharedPreferences legacy;
 
     HistoryStore(Context context) {
-        super(context, "usage.db", null, 2);
+        super(context, "usage.db", null, 3);
         legacy = LiveStats.storage(context);
     }
 
@@ -50,8 +50,9 @@ final class HistoryStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion == 1 && newVersion == 2) {
-            Feedback.create(db);
+        if (newVersion == 3 && (oldVersion == 1 || oldVersion == 2)) {
+            if (oldVersion == 1) Feedback.create(db);
+            else Comparison.create(db);
             return;
         }
         throw new IllegalStateException("Unsupported usage database version " + oldVersion);

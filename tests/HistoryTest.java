@@ -32,6 +32,41 @@ public final class HistoryTest {
         for (int i=0; i<100; i++) training.add(new Predictor.Event(i%5, NOW-100+i));
         List<String> appsById = Arrays.asList("a","b","c","d","e");
         Predictor.Result full = Predictor.predict(training, appsById, NOW, false);
+        check(full.apps.length == 5, "Expanded pool");
+        String request = Decision.request(training, full.apps, new int[5], NOW);
+        org.json.JSONObject json = new org.json.JSONObject(request);
+        check("decision".equals(json.getString("model")) && json.getJSONArray("questions").length()==5
+                && !request.contains(Long.toString(NOW-1)), "Relative features only");
+        String response = "{'answers':[{'name':'app1','type':'predicate','probability':1},"
+                + "{'name':'app0','type':'predicate','probability':0}]}";
+        check(Arrays.equals(Decision.parse(response, 2), new double[]{0,1}), "Match by name");
+        for (String bad : new String[]{response.replace("app0","app1"), response.replace(":1}",":2}"),
+                response.replace(":0}",":'0'}"), "{}", response.replace("predicate","choice")}) {
+            try {
+                Decision.parse(bad,2);
+                throw new AssertionError("Invalid decision accepted");
+            } catch (org.json.JSONException expected) { }
+        }
+        double[] scores = {.6,.5,.4,.3,.9};
+        check(Decision.rank(appsById,scores,false).equals(Arrays.asList("e","a","b","c")), "Cloud");
+        check(Decision.rank(appsById,scores,true).equals(Arrays.asList("a","b","e","c")), "Mixed");
+        try (SQLiteDatabase db = SQLiteDatabase.create(null)) {
+            HistoryStore.initialize(db, "[]", 0);
+            Feedback.publish(db,NOW-60,"a,b,c,d","baseline","app",10);
+            db.execSQL("DROP TABLE comparisons");
+            Comparison.create(db);
+            Feedback.record(db,"d",NOW-55,false);
+            Feedback.publish(db,NOW-50,"e,a,b,c","cloud","app",10,
+                    new String[]{"a,b,c,d","e,a,b,c","a,b,e,c"},123);
+            Feedback.record(db,"e",NOW-40,false);
+            Feedback.record(db,"d",NOW-30,false);
+            Feedback.record(db,"a",NOW-20,true);
+            Comparison stats = Comparison.read(db,NOW);
+            check(stats.total==2 && stats.requests==1 && stats.latency==123 && stats.first[1]==1
+                    && stats.loss[1]==1 && stats.gain[2]==1, "Paired samples only");
+            Feedback.prune(db,NOW);
+            check(Comparison.read(db,NOW).requests==0,"Expired comparisons");
+        }
         Predictor.Result quick = Predictor.predict(training, appsById, NOW, true);
         check(full.trials == 20 && quick.trials == 0 && Arrays.equals(full.apps, quick.apps), "Reuse model");
         check(Predictor.predict(training, appsById, NOW+900000, true).trials == 20, "Expired model");

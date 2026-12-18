@@ -75,12 +75,11 @@ public final class MainActivity extends Activity {
         UsageEngine.WORK.execute(() -> {
             try {
                 UsageEngine.Snapshot snapshot = UsageEngine.refresh(this, false, true);
-                PredictWidget.render(this, snapshot, "app");
-                runOnUiThread(() -> {
+                PredictWidget.render(this, snapshot, "app", updated -> runOnUiThread(() -> {
                     if (version != revision || isDestroyed()) return;
-                    current = snapshot;
+                    current = updated;
                     show();
-                });
+                }));
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (version != revision || isDestroyed()) return;
@@ -98,6 +97,7 @@ public final class MainActivity extends Activity {
         row.setPadding(dp(10), 0, 0, 0);
         column.addView(row, MATCH_PARENT, dp(60));
         expand(label(row, "Next Tap", 25, WHITE));
+        action(row, "模型", this::settings);
         action(row, "刷新", this::refresh);
     }
 
@@ -134,7 +134,7 @@ public final class MainActivity extends Activity {
         LinearLayout apps = card();
         LinearLayout title = row(apps);
         expand(label(title, "接下来可能用到", 16, WHITE));
-        label(title, current.result.neural ? "神经网络" : "使用习惯", 13, MUTED);
+        label(title, current.mode >= 2 ? Decision.MODES[current.mode] : current.result.neural ? "神经网络" : "使用习惯", 13, MUTED);
         LinearLayout icons = row(apps);
         icons.setPadding(0, dp(14), 0, 0);
         if (current.suggestions.isEmpty()) label(icons, "等待应用切换记录", 14, MUTED);
@@ -158,6 +158,7 @@ public final class MainActivity extends Activity {
             });
         }
 
+        decisionCard();
         LinearLayout trend = card();
         label(trend, "前四命中率 · 近七天", 17, WHITE);
         LinearLayout bars = row(trend);
@@ -231,7 +232,7 @@ public final class MainActivity extends Activity {
             label(line, n == 0 ? "暂无样本" : String.format(Locale.CHINA, "%d / %d   %.1f%%",
                     hits, n, hits * 100.0 / n), 14, n == 0 ? MUTED : TEAL);
         }
-        label(freshness, "从 1.5 开始记录。两个模型分别统计实际展示期间的表现。", 12, MUTED)
+        label(freshness, "从 1.5 开始记录。两种本地算法只统计实际展示本地推荐的时段。", 12, MUTED)
                 .setPadding(0, dp(8), 0, 0);
         archiveCard();
         LinearLayout footer = card();
@@ -242,6 +243,79 @@ public final class MainActivity extends Activity {
                     new ComponentName(this, PredictWidget.class), null, null));
         }
         scroll.post(() -> scroll.scrollTo(0, offset));
+    }
+
+    private void decisionCard() {
+        SharedPreferences prefs = DecisionSettings.prefs(this);
+        int mode = prefs.getInt("mode", 0);
+        LinearLayout box = card();
+        LinearLayout top = row(box);
+        expand(label(top, "预测模式", 17, WHITE));
+        action(top, "设置", this::settings);
+        label(box, Decision.MODES[mode], 15, TEAL);
+        if (mode != 0) {
+            label(box, prefs.getString("status", "等待决策结果（至少两个候选）"), 13, MUTED);
+            label(box, current.mode == 0 ? "本次使用本地结果" : "本次已获得云端评分", 13, MUTED);
+        }
+        Comparison stats = current.comparison;
+        if (stats.requests == 0 && mode == 0) return;
+        label(box, "近 7 天 · 同期对比", 16, WHITE).setPadding(0, dp(12), 0, dp(4));
+        label(box, "仅统计云端响应后、下次组件更新前的非组件打开。需添加桌面小组件。", 13, MUTED);
+        if (stats.requests == 0) return;
+        label(box, stats.requests+" 次有效响应，平均 "+stats.latency/stats.requests+" ms，"
+                +stats.total+" 次打开", 13, MUTED);
+        if (stats.total == 0) return;
+        String[] titles = {"本地", "决策", "混合"};
+        for (int i=0; i<3; i++) {
+            label(box, String.format(Locale.CHINA,"%s    首位 %.1f%%    前四 %.1f%%", titles[i],
+                    stats.first[i]*100.0/stats.total, stats.four[i]*100.0/stats.total), 15, WHITE)
+                    .setPadding(0, dp(8), 0, 0);
+            if (i > 0) label(box, "相比本地前四，新增 "+stats.gain[i]+" 次，损失 "+stats.loss[i]+" 次", 13, MUTED);
+        }
+    }
+
+    private void settings() {
+        SharedPreferences prefs = DecisionSettings.prefs(this);
+        LinearLayout box = stack(false);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        RadioGroup options = new RadioGroup(this);
+        box.addView(options);
+        for (int i=0; i<Decision.MODES.length; i++) {
+            RadioButton button = new RadioButton(this);
+            button.setId(View.generateViewId());
+            button.setText(Decision.MODES[i]);
+            options.addView(button);
+            if (i == prefs.getInt("mode", 0)) options.check(button.getId());
+        }
+        label(box, "除仅本地外，刷新时会向中科大 api.llm.ustc.edu.cn 发送最多 10 个候选的编号、顺序、类别、次数、距上次使用的分钟数和最近 6 次切换编号。可能消耗额度。", 14, MUTED);
+        label(box, "decision · 每 30 秒最多自动请求一次，失败时使用本地结果。混合模式取两种排名的平均值。", 14, MUTED);
+        EditText key = new EditText(this);
+        key.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        key.setSingleLine(true);
+        key.setSaveEnabled(false);
+        key.setHint(prefs.contains("token") ? "已加密保存，留空沿用" : "中科大 API Key（仅在本机加密保存）");
+        box.addView(key);
+        ScrollView content = new ScrollView(this);
+        content.addView(box);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("预测模式 · 1.7")
+                .setView(content).setNegativeButton("取消", null).setPositiveButton("保存", null)
+                .setNeutralButton("清除密钥", null).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+        for (int id : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEUTRAL}) {
+            dialog.getButton(id).setOnClickListener(v -> {
+                int mode = options.indexOfChild(options.findViewById(options.getCheckedRadioButtonId()));
+                try {
+                    DecisionSettings.save(this, mode, key.getText().toString().trim(), id == AlertDialog.BUTTON_NEUTRAL);
+                    key.setText("");
+                    dialog.dismiss();
+                    refresh();
+                } catch (Exception error) {
+                    key.setError("请检查 API Key 或本机加密服务");
+                }
+            });
+        }
     }
 
     private void archiveCard() {
